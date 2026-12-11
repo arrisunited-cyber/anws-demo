@@ -227,6 +227,20 @@ CREATE TABLE IF NOT EXISTS jobs (
   posted_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Photo gallery: albums (usually one per event) and the photos members upload to them.
+CREATE TABLE IF NOT EXISTS albums (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT DEFAULT '',
+  event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+  is_public INTEGER NOT NULL DEFAULT 1,          -- 1: anyone can see it; 0: members only
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  file TEXT NOT NULL, caption TEXT DEFAULT '',
+  uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER, action TEXT NOT NULL, detail TEXT DEFAULT '',

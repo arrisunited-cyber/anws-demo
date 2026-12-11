@@ -826,12 +826,113 @@ route('POST', '/council/members/:id/role', 'admin', ({ me: u, params, body }) =>
 });
 
 // =====================================================================
+// Photo gallery: council creates albums, members upload event photos
+// =====================================================================
+const UPLOAD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'uploads');
+const MAX_PHOTO_BYTES = 6 * 1024 * 1024;
+const IMAGE_TYPES = { jpeg: '.jpg', jpg: '.jpg', png: '.png', webp: '.webp' };
+const photoUrl = (file) => `/uploads/${file}`;
+
+function albumVisible(a, u) {
+  return a && (a.is_public || u?.status === 'approved');
+}
+const albumSelect = `SELECT a.id, a.title, a.description, a.event_id, a.is_public, a.created_at, e.title AS event_title, e.starts_at AS event_date,
+  (SELECT COUNT(*) FROM photos p WHERE p.album_id=a.id) AS photo_count,
+  (SELECT p.file FROM photos p WHERE p.album_id=a.id ORDER BY p.id LIMIT 1) AS cover_file
+  FROM albums a LEFT JOIN events e ON e.id=a.event_id`;
+const albumOut = (a) => ({ ...a, cover_url: a.cover_file ? photoUrl(a.cover_file) : null, cover_file: undefined });
+
+route('GET', '/gallery', 'public', ({ me: u }) => {
+  const member = u?.status === 'approved';
+  const rows = db.prepare(`${albumSelect} ${member ? '' : 'WHERE a.is_public=1'} ORDER BY COALESCE(e.starts_at, a.created_at) DESC, a.id DESC`).all();
+  return { albums: rows.map(albumOut) };
+});
+route('GET', '/gallery/:id', 'public', ({ me: u, params }) => {
+  const a = db.prepare(`${albumSelect} WHERE a.id=?`).get(Number(params.id));
+  if (!albumVisible(a, u)) fail(404, 'Album not found');
+  const photos = db.prepare(`SELECT p.id, p.file, p.caption, p.created_at, p.uploaded_by, us.name AS uploaded_by_name FROM photos p
+    LEFT JOIN users us ON us.id=p.uploaded_by WHERE p.album_id=? ORDER BY p.id`).all(a.id);
+  return {
+    album: albumOut(a),
+    photos: photos.map((p) => ({ ...p, url: photoUrl(p.file), file: undefined, can_delete: !!u && (u.is_council || p.uploaded_by === u.id) })),
+    can_upload: u?.status === 'approved',
+  };
+});
+route('POST', '/gallery/:id/photos', 'member', ({ me: u, params, body }) => {
+  const a = db.prepare('SELECT id FROM albums WHERE id=?').get(Number(params.id));
+  if (!a) fail(404, 'Album not found');
+  // The app sends the picture as a data URL: data:image/jpeg;base64,....
+  const m = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(body.image || ''));
+  if (!m) fail(400, 'Please choose a JPG, PNG or WebP photo');
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > MAX_PHOTO_BYTES) fail(413, 'That photo is too large (6 MB at most)');
+  // Check the file really is the image type it claims to be.
+  const sig = buf.subarray(0, 12).toString('hex');
+  const ok = { jpeg: sig.startsWith('ffd8ff'), jpg: sig.startsWith('ffd8ff'), png: sig.startsWith('89504e47'), webp: sig.startsWith('52494646') && sig.endsWith('57454250') }[m[1]];
+  if (!ok) fail(400, 'That file is not a valid photo');
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const file = `${randomId(12)}${IMAGE_TYPES[m[1]]}`;
+  fs.writeFileSync(path.join(UPLOAD_DIR, file), buf);
+  const info = db.prepare('INSERT INTO photos (album_id, file, caption, uploaded_by) VALUES (?, ?, ?, ?)').run(a.id, file, String(body.caption || '').slice(0, 200), u.id);
+  return { photo: { id: Number(info.lastInsertRowid), url: photoUrl(file), caption: body.caption || '', can_delete: true, uploaded_by_name: u.name } };
+});
+route('DELETE', '/gallery/photos/:id', 'member', ({ me: u, params }) => {
+  const p = db.prepare('SELECT * FROM photos WHERE id=?').get(Number(params.id));
+  if (!p) fail(404, 'Photo not found');
+  if (p.uploaded_by !== u.id && !u.is_council) fail(403, 'Only the person who uploaded it or the council can remove this photo');
+  db.prepare('DELETE FROM photos WHERE id=?').run(p.id);
+  fs.rmSync(path.join(UPLOAD_DIR, path.basename(p.file)), { force: true });
+  return { ok: true };
+});
+route('POST', '/council/gallery', 'council_verified', ({ me: u, body }) => {
+  const eventId = body.event_id ? Number(body.event_id) : null;
+  if (eventId && !db.prepare('SELECT 1 FROM events WHERE id=?').get(eventId)) fail(400, 'That event does not exist');
+  const info = db.prepare('INSERT INTO albums (title, description, event_id, is_public, created_by) VALUES (?, ?, ?, ?, ?)')
+    .run(need(body.title, 'Album name'), body.description || '', eventId, body.is_public === false ? 0 : 1, u.id);
+  return { album: albumOut(db.prepare(`${albumSelect} WHERE a.id=?`).get(Number(info.lastInsertRowid))) };
+});
+route('DELETE', '/council/gallery/:id', 'council_verified', ({ params }) => {
+  const id = Number(params.id);
+  for (const p of db.prepare('SELECT file FROM photos WHERE album_id=?').all(id)) fs.rmSync(path.join(UPLOAD_DIR, path.basename(p.file)), { force: true });
+  db.prepare('DELETE FROM photos WHERE album_id=?').run(id);
+  db.prepare('DELETE FROM albums WHERE id=?').run(id);
+  return { ok: true };
+});
+
+function serveUpload(pathname, res) {
+  const name = path.basename(decodeURIComponent(pathname.slice('/uploads/'.length)));
+  const file = path.join(UPLOAD_DIR, name);
+  const ext = path.extname(name).toLowerCase();
+  const types = { '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+  if (!types[ext] || !fs.existsSync(file)) return send(res, 404, { error: 'Not found' });
+  res.writeHead(200, {
+    'Content-Type': types[ext],
+    'Cache-Control': 'public, max-age=604800',
+    'X-Content-Type-Options': 'nosniff',
+    'Access-Control-Allow-Origin': '*',
+    // Seeded pictures are SVG: never let one run scripts.
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  fs.createReadStream(file).pipe(res);
+}
+
+// =====================================================================
 // Public summary for the website widget
 // =====================================================================
 function publicSummary() {
+  const allProjects = db.prepare(`${projectSelect(0)}`).all();
   return {
     group: publicSettings(),
     member_count: db.prepare("SELECT COUNT(*) AS n FROM users WHERE status='approved'").get().n,
+    // For the animated counters on the home page.
+    stats: {
+      members: db.prepare("SELECT COUNT(*) AS n FROM users WHERE status='approved'").get().n,
+      events: db.prepare('SELECT COUNT(*) AS n FROM events').get().n,
+      projects: allProjects.length,
+      raised: allProjects.reduce((sum, p) => sum + (p.raised || 0), 0),
+      photos: db.prepare('SELECT COUNT(*) AS n FROM photos').get().n,
+      schools: db.prepare("SELECT COUNT(DISTINCT school_id) AS n FROM users WHERE status='approved' AND school_id IS NOT NULL").get().n,
+    },
     upcoming_events: db.prepare(`SELECT id, title, location, starts_at FROM events WHERE is_public=1 AND starts_at >= datetime('now') ORDER BY starts_at LIMIT 5`).all(),
     announcements: db.prepare(`SELECT id, title, body, created_at FROM notices WHERE audience='all' AND kind='announcement' ORDER BY created_at DESC LIMIT 5`).all(),
     projects: db.prepare(`${projectSelect(0)} WHERE p.status!='completed' ORDER BY p.id DESC LIMIT 5`).all().map(({ id, title, location, status, target, raised }) => ({ id, title, location, status, target, raised })),
@@ -873,11 +974,11 @@ function send(res, status, data) {
   });
   res.end(status === 204 ? '' : JSON.stringify(data));
 }
-async function readBody(req) {
+async function readBody(req, limit = 1e6) {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 1e6) fail(413, 'Request too large');
+    if (raw.length > limit) fail(413, 'Request too large');
   }
   if (!raw) return {};
   try {
@@ -913,6 +1014,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204, {});
   try {
     const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'GET' && url.pathname.startsWith('/uploads/')) return serveUpload(url.pathname, res);
     if (req.method === 'GET' && !url.pathname.startsWith('/api/') && serveStatic(url.pathname, res)) return;
     if (url.pathname === '/api/public/summary') return send(res, 200, publicSummary()); // old widget URL
     const r = routes.find((x) => x.method === req.method && x.regex.test(url.pathname));
@@ -939,7 +1041,9 @@ const server = http.createServer(async (req, res) => {
         db.prepare("UPDATE sessions SET council_verified_at=datetime('now') WHERE token=?").run(token); // idle timer restarts
       }
     }
-    const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
+    // Photo uploads arrive as base64 (about 4/3 of the file size), so they get a larger limit.
+    const isUpload = /^\/api\/v1\/gallery\/\d+\/photos\/?$/.test(url.pathname);
+    const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req, isUpload ? 9e6 : 1e6) : {};
     const result = await r.handler({ req, params, query: url.searchParams, body, me: user, token, session, ip });
     send(res, 200, result);
   } catch (err) {

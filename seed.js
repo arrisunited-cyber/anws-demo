@@ -124,4 +124,42 @@ post.run(4, 1, 'Navodayan Knights: who is in for the Munnar ride?', '-5 hours');
 db.prepare('INSERT INTO jobs (title, company, location, description, apply_link, posted_by) VALUES (?, ?, ?, ?, ?, ?)')
   .run('Graduate Engineer Trainee (freshers)', 'Infosys', 'Bengaluru', 'B.E./B.Tech 2026 pass-outs. Referral available for Navodayans.', 'https://example.com/jobs/get', 3);
 
+// Photo gallery: two albums of illustrated placeholder pictures (real photos are uploaded from the app).
+const uploads = path.join(here, 'uploads');
+fs.rmSync(uploads, { recursive: true, force: true });
+fs.mkdirSync(uploads, { recursive: true });
+const palettes = [['#0B3C5D', '#2E7D32'], ['#1B5E8C', '#F6C21C'], ['#2E7D32', '#9CCC65'], ['#7A1F2B', '#E5303F'], ['#0B3C5D', '#5DADE2'], ['#3E2723', '#F6C21C']];
+function scene(i, caption) {
+  const [a, b] = palettes[i % palettes.length];
+  const people = Array.from({ length: 7 }, (_, k) => {
+    const x = 90 + k * 105 + ((i * 37 + k * 23) % 30);
+    const h = 70 + ((i * 13 + k * 29) % 40);
+    return `<circle cx="${x}" cy="${430 - h - 22}" r="20" fill="#fff" opacity=".9"/><rect x="${x - 24}" y="${430 - h}" width="48" height="${h}" rx="20" fill="#fff" opacity=".85"/>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>
+<rect width="800" height="600" fill="url(#g)"/>
+<circle cx="${620 - (i % 3) * 120}" cy="130" r="60" fill="#F6C21C" opacity=".85"/>
+<path d="M0 430 Q200 ${360 + (i % 4) * 15} 400 420 T800 410 V600 H0 Z" fill="#000" opacity=".18"/>
+${people}
+<rect x="0" y="520" width="800" height="80" fill="#000" opacity=".35"/>
+<text x="400" y="570" font-family="Arial, sans-serif" font-size="30" font-weight="700" fill="#fff" text-anchor="middle">${caption}</text>
+</svg>`;
+}
+const album = db.prepare('INSERT INTO albums (title, description, event_id, is_public, created_by, created_at) VALUES (?, ?, ?, 1, 1, datetime(\'now\', ?))');
+const photo = db.prepare('INSERT INTO photos (album_id, file, caption, uploaded_by) VALUES (?, ?, ?, ?)');
+const albums = [
+  ['Navodaya Day Celebration 2025', 'Moments from last year’s celebration in Kochi.', 4, '-340 days', ['Lighting the lamp', 'Cultural programme', 'Alumni of every batch', 'Felicitating teachers', 'Group photo', 'Dinner together']],
+  ['Flood relief kits 2025', 'Volunteers packing and delivering kits in Alappuzha.', null, '-200 days', ['Packing the kits', 'Loading the truck', 'Delivery day', 'Thank you, volunteers']],
+];
+let n = 0;
+for (const [title, desc, eventId, when, captions] of albums) {
+  const albumId = Number(album.run(title, desc, eventId, when).lastInsertRowid);
+  for (const c of captions) {
+    const file = `demo-${++n}.svg`;
+    fs.writeFileSync(path.join(uploads, file), scene(n, c));
+    photo.run(albumId, file, c, [1, 3, 4, 2][n % 4]);
+  }
+}
+
 console.log('Seeded ANWS demo data. Logins are listed at the top of seed.js (password Navodaya@123).');
