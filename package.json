@@ -1,0 +1,14 @@
+{
+  "name": "alumni-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "API for the alumni app. No dependencies; needs Node 22.5 or newer.",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

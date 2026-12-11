@@ -1,0 +1,13 @@
+# Render "Blueprint" for the ANWS demo: one free web service that serves the app (public/) and the API.
+# The demo data is rebuilt every time the service starts (free services sleep after 15 minutes without visitors).
+services:
+  - type: web
+    name: anws-demo
+    runtime: node
+    plan: free
+    buildCommand: echo "No build step: the web app is already built in public/"
+    startCommand: node seed.js && node server.js
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "26"
